@@ -1,0 +1,39 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+    - vendor/nesbot/carbon/extension.neon
+    - vendor/keepsuit/laravel-temporal/extension.neon
+    - vendor/pestphp/pest/extension.neon
+    - phpstan-packages.php
+    - phpstan-kit.php
+
+services:
+    -
+        class: App\Support\Temporal\WorkflowProxySignalQueryExtension
+        tags:
+            - phpstan.broker.methodsClassReflectionExtension
+    -
+        class: Tests\Support\PhpStan\MockeryMockReturnTypeExtension
+        tags:
+            - phpstan.broker.dynamicStaticMethodReturnTypeExtension
+    -
+        class: Tests\Support\PhpStan\PestClosureThisExtension
+        tags:
+            - phpstan.functionParameterClosureThisExtension
+
+parameters:
+    databaseMigrationsPath:
+        - database/migrations
+    paths:
+        - app/
+        - bootstrap/app.php
+        - config/
+        - database/
+        - routes/
+        - tests/
+    universalObjectCratesClasses:
+        - Illuminate\Foundation\Testing\TestCase
+
+    level: 7
+
+    parallel:
+        maximumNumberOfProcesses: 3

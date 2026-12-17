@@ -1,0 +1,79 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Actions\Engine\UpdateRecordAction;
+use App\Enums\Timeline\TimelineChannel;
+use App\Models\CustomRecord;
+use App\Support\Audit\ActingActor;
+use App\Support\Audit\ActorDescriptor;
+use App\Support\Audit\ActorResolver;
+use Illuminate\Auth\Access\AuthorizationException;
+use Tests\Support\AccessContext;
+use Tests\Support\ModelStub;
+use Tests\Support\QueryShape;
+use Tests\Support\WithoutDatabase;
+use Tests\TestCase;
+
+uses(TestCase::class, WithoutDatabase::class);
+
+beforeEach(function (): void {
+    $this->tenant = AccessContext::tenant();
+    $this->sessionUser = AccessContext::actAs(AccessContext::user($this->tenant, [], 'backoffice-admin'));
+    $this->portalUserId = ModelStub::ulid('portal-user');
+});
+
+afterEach(function (): void {
+    AccessContext::forgetTenant();
+});
+
+it('records a non-user actor for audit while it acts, ahead of the session user, and the session user again afterwards, even when the acting code fails', function (): void {
+    $resolver = app(ActorResolver::class);
+
+    $during = app(ActingActor::class)->runAs(
+        new ActorDescriptor('portal_user', $this->portalUserId),
+        static fn (): array => [$resolver->resolve(), $resolver->channel('portal_user'), $resolver->apiTokenId('portal_user')],
+    );
+
+    expect($during)->toBe([[$this->portalUserId, 'portal_user'], TimelineChannel::System, null])
+        ->and($resolver->resolve())->toBe([(string) $this->sessionUser->getKey(), 'user'])
+        ->and(app(ActingActor::class)->current())->toBeNull()
+        ->and(fn () => app(ActingActor::class)->runAs(new ActorDescriptor('portal_user', $this->portalUserId), static fn (): never => throw new RuntimeException('failed')))
+        ->toThrow(RuntimeException::class)
+        ->and(app(ActingActor::class)->current())->toBeNull()
+        ->and($resolver->resolve())->toBe([(string) $this->sessionUser->getKey(), 'user']);
+});
+
+it('refuses an actor descriptor that would pose as a core actor or carries no identity', function (string $type, string $id): void {
+    expect(static fn (): ActorDescriptor => new ActorDescriptor($type, $id))->toThrow(InvalidArgumentException::class);
+})->with([
+    'a user' => ['user', 'x'],
+    'an automation' => ['automation', 'x'],
+    'the system' => ['system', 'x'],
+    'a malformed type' => ['Portal User', 'x'],
+    'no identity' => ['portal_user', ''],
+]);
+
+it('never lets a non-user actor reassign the owner or team of a record, before anything is queried', function (string $attribute): void {
+    $record = ModelStub::make(CustomRecord::class, [
+        'tenant_id' => $this->tenant->getKey(),
+        'object_type_id' => ModelStub::ulid('people'),
+        'version' => 1,
+        'data' => [],
+    ]);
+    $thrown = null;
+
+    $attempt = QueryShape::attemptedBy(function () use ($record, $attribute, &$thrown): void {
+        try {
+            app(ActingActor::class)->runAs(
+                new ActorDescriptor('portal_user', $this->portalUserId),
+                static fn (): CustomRecord => app(UpdateRecordAction::class)->execute($record, ['version' => 1, $attribute => ModelStub::ulid('someone'), 'data' => ['name' => 'Neu']]),
+            );
+        } catch (AuthorizationException $exception) {
+            $thrown = $exception;
+        }
+    });
+
+    expect($thrown)->toBeInstanceOf(AuthorizationException::class)
+        ->and($attempt)->toBeNull();
+})->with(['owner_id', 'team_id']);
